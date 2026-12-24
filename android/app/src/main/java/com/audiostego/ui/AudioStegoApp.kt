@@ -48,11 +48,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +89,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
     var english by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val scroll = rememberScrollState()
+    val typing = keyboardOpen()
 
     ClearFocusWithKeyboard()
     BackKey(english, onHideTab = tab == 0) { tab = 0 }
@@ -146,13 +149,17 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
                         )
                     }
                 }
-                Text(
-                    if (english) "Hidden text in sound or a picture" else "Скрит текст в звук или картина",
-                    color = PaperDim,
-                    fontSize = 13.sp,
-                )
+                if (!typing) {
+                    Text(
+                        if (english) "Hidden text in sound or a picture" else "Скрит текст в звук или картина",
+                        color = PaperDim,
+                        fontSize = 13.sp,
+                    )
+                }
             }
-            WarningBanner(english)
+            // РЕШЕНИЕ (2026-12-24): докато се пише, жълтият надпис се скрива, вместо да стои постоянно.
+            // Причина: излишен е при писане, а така полето за парола се вижда над клавиатурата.
+            if (!typing) WarningBanner(english)
             PrimaryTabRow(
                 selectedTabIndex = tab,
                 containerColor = Ink,
@@ -228,28 +235,44 @@ private val carrierTypes = arrayOf(
 @Composable
 private fun keyboardHeight(): Int = WindowInsets.ime.getBottom(LocalDensity.current)
 
-/** Докато клавиатурата е отворена, полето, в което се пише, стои най-горе и се вижда. */
 @Composable
-private fun keepAboveKeyboard(scroll: ScrollState): Modifier {
+private fun keyboardOpen(): Boolean {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val open by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    return open
+}
+
+/**
+ * Докато клавиатурата е отворена, полето, в което се пише, стои най-горе и се вижда.
+ * [from] е по-горен ред, който също да се вижда, ако има място за него и за цялото поле.
+ */
+@Composable
+private fun keepAboveKeyboard(scroll: ScrollState, from: Int? = null): Modifier {
     var focused by remember { mutableStateOf(false) }
     var top by remember { mutableIntStateOf(0) }
+    var bottom by remember { mutableIntStateOf(0) }
+    val start by rememberUpdatedState(from)
     val keyboard = keyboardHeight()
     LaunchedEffect(focused, keyboard) {
         if (focused && keyboard > 0) {
             delay(120) // чак когато клавиатурата спре да се движи
-            scroll.animateScrollTo(top)
+            scroll.animateScrollTo(start?.takeIf { bottom - it <= scroll.viewportSize } ?: top)
         }
     }
     return Modifier
         .onFocusChanged { focused = it.isFocused }
-        .onGloballyPositioned { top = it.positionInParent().y.toInt() }
+        .onGloballyPositioned {
+            top = it.positionInParent().y.toInt()
+            bottom = top + it.size.height
+        }
 }
 
 /** Затворена клавиатура = край на писането. Иначе тя изскача пак при връщане в приложението. */
 @Composable
 private fun ClearFocusWithKeyboard() {
     val focus = LocalFocusManager.current
-    val open = keyboardHeight() > 0
+    val open = keyboardOpen()
     var wasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(open) {
         if (wasOpen && !open) focus.clearFocus()
@@ -321,13 +344,17 @@ private fun HidePane(
     GhostButton(if (ui.coverName == null) if (english) "Choose WAV or PNG" else "Избери WAV или PNG" else ui.coverName, enabled = !ui.busy, onClick = onPickCover)
 
     SectionLabel(if (english) "What to hide" else "Какво да се скрие")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var chipsTop by remember { mutableIntStateOf(0) }
+    Row(
+        modifier = Modifier.onGloballyPositioned { chipsTop = it.positionInParent().y.toInt() },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         ModeChip(if (english) "Text" else "Текст", ui.mode == PayloadMode.TEXT) { vm.setMode(PayloadMode.TEXT) }
         ModeChip(if (english) "File" else "Файл", ui.mode == PayloadMode.FILE) { vm.setMode(PayloadMode.FILE) }
         ModeChip(if (english) "Voice" else "Глас", ui.mode == PayloadMode.VOICE) { vm.setMode(PayloadMode.VOICE) }
     }
     when (ui.mode) {
-        PayloadMode.TEXT -> SecretField(ui.text, !ui.busy, english, scroll) { vm.setText(it) }
+        PayloadMode.TEXT -> SecretField(ui.text, !ui.busy, english, scroll, chipsTop) { vm.setText(it) }
         PayloadMode.FILE -> {
             GhostButton(ui.fileName ?: if (english) "Choose a file" else "Избери файл", enabled = !ui.busy, onClick = onPickFile)
         }
@@ -488,7 +515,7 @@ private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SecretField(value: String, enabled: Boolean, english: Boolean, scroll: ScrollState, onChange: (String) -> Unit) {
+private fun SecretField(value: String, enabled: Boolean, english: Boolean, scroll: ScrollState, chipsTop: Int, onChange: (String) -> Unit) {
     val focus = LocalFocusManager.current
     TextField(
         value = value,
@@ -498,7 +525,7 @@ private fun SecretField(value: String, enabled: Boolean, english: Boolean, scrol
             if (enter) focus.clearFocus() else onChange(next)
         },
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(116.dp).then(keepAboveKeyboard(scroll)),
+        modifier = Modifier.fillMaxWidth().height(116.dp).then(keepAboveKeyboard(scroll, chipsTop)),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         placeholder = { Text(if (english) "The secret text" else "Тайният текст", color = PaperDim) },
         colors = fieldColors(),
