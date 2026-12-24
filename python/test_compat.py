@@ -32,7 +32,7 @@ from hide import (  # noqa: E402
     read_wav,
     write_wav,
 )
-from stego_core import pack_file, safe_name, unpack_payload  # noqa: E402
+from stego_core import embed_carrier, max_payload_bytes, pack_file, safe_name, unpack_payload  # noqa: E402
 from hide_png import JPEG_MESSAGE, PNG_MESSAGE, embed as embed_png, extract as extract_png, load_rgb
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,7 +219,21 @@ def check_payload_names() -> None:
             raise SystemExit(f"safe_name({raw!r}) = {safe_name(raw)!r}, очаквах {want!r}")
 
 
+def check_capacity() -> None:
+    """Показаният капацитет е точен: толкова се побира, с един байт повече – не."""
+    for size in (0, 159, 384, 392, 1000, 4567):
+        room = max_payload_bytes(size)
+        if room:
+            embed_carrier(samples(size, 5), bytes(room), PASSWORD)
+        try:
+            embed_carrier(samples(size, 5), bytes(room + 1), PASSWORD)
+        except StegoError:
+            continue
+        raise SystemExit(f"Капацитетът е по-голям от показания при {size} проби")
+
+
 def prepare() -> None:
+    check_capacity()
     check_payload_names()
     if TESTDATA.exists():
         shutil.rmtree(TESTDATA)

@@ -36,6 +36,11 @@ def stdio_utf8() -> None:
             pass
 
 
+def max_payload_bytes(sample_count: int) -> int:
+    """Колко байта се побират. Същото като maxPayloadBytes в StegoCore.kt."""
+    return max(0, (sample_count - HDR_BITS) // 8 - GCM_OVERHEAD)
+
+
 def derive(password: str, salt: bytes) -> tuple[bytes, bytes]:
     key = hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PBKDF2_ITERS, 64

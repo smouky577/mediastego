@@ -12,21 +12,20 @@ import wave
 from ctypes import wintypes
 from pathlib import Path
 from tkinter import filedialog, ttk
+from tkinter import font as tkfont
 
 from hide import embed as embed_wav
 from hide import extract as extract_wav
+from hide import read_wav
 from hide_png import JPEG_MESSAGE
 from hide_png import embed as embed_png
 from hide_png import extract as extract_png
-from stego_core import StegoError, pack_file, unpack_payload
+from hide_png import load_rgb
+from stego_core import StegoError, max_payload_bytes, pack_file, unpack_payload
 
-ABOUT_EN = "Donate to Dr. Baysinger. He promises to spend it on hookers and beer."
-ABOUT_BG = "Дарете на Dr. Baysinger. Той обещава да ги изхарчи за курви и бело."
 REVOLUT = "revolut.me/georgi09qc"
-BTC = (
-    "bc1qr84akpfry7sjs6759wwq722fyert9apcarpst6",
-    "bc1p6hp5q20u9t9upsjt7425wgqdrs0cr8wnnlf9atu24z92pzsnq85q62uc8e",
-)
+BTC_SHORT = "bc1qr84akpfry7sjs6759wwq722fyert9apcarpst6"
+BTC_LONG = "bc1p6hp5q20u9t9upsjt7425wgqdrs0cr8wnnlf9atu24z92pzsnq85q62uc8e"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 BG = "#14160F"
 RAISED = "#22261B"
@@ -206,6 +205,7 @@ def shown(english: bool, text: str) -> str:
         "Грешна парола или няма съобщение": "Wrong password or no message",
         "Няма съобщение или файлът е повреден": "No message, or the file is damaged",
         "Носителят е твърде къс": "The carrier is too short",
+        "Нужен е 16-bit PCM WAV": "A 16-bit PCM WAV is required",
         "Нужен е по-дълъг 16-bit PCM WAV": "A longer 16-bit PCM WAV is required",
         "JPEG е със загуби — не ползвай като носител, конвертирай в PNG": "JPEG is lossy — do not use it as a carrier, convert it to PNG",
         "PNG трябва да е RGB, 8 бита на канал": "PNG must be RGB, 8 bits per channel",
@@ -219,51 +219,71 @@ def shown(english: bool, text: str) -> str:
     return text
 
 
-def show_about(root: tk.Misc) -> None:
+def two_lines(value: str) -> str:
+    # РЕШЕНИЕ (2026-12-20): избрано дългият BTC адрес на два реда, първият колкото късия адрес, вместо един ред в широк прозорец.
+    # Причина: двата реда не пречат, стига при клик адресът да се копира правилно.
+    size = len(BTC_SHORT)
+    return "\n".join(value[i:i + size] for i in range(0, len(value), size))
+
+
+def show_about(root, bulgarian: bool) -> tk.Toplevel:
+    """The text follows the language flag; the payment details are the same in both languages."""
+    title = "За приложението" if bulgarian else "About"
     window = tk.Toplevel(root)
-    window.title("About")
+    window.withdraw()
+    window.title(title)
     window.configure(bg=BG)
     window.resizable(False, False)
     window.transient(root)
     frame = tk.Frame(window, bg=BG, padx=px(18), pady=px(16))
     frame.pack(fill="both", expand=True)
-    tk.Label(frame, text="About", bg=BG, fg=TEXT, font=("Segoe UI", 16, "bold"), anchor="w").pack(fill="x")
-    tk.Label(
-        frame, text=ABOUT_EN, bg=BG, fg=TEXT, font=("Segoe UI", 11), wraplength=px(640), justify="left", anchor="w"
-    ).pack(fill="x", pady=(16, 8))
-    tk.Label(
-        frame, text=ABOUT_BG, bg=BG, fg=TEXT, font=("Segoe UI", 11), wraplength=px(640), justify="left", anchor="w"
-    ).pack(fill="x")
-    tk.Frame(frame, bg=LINE, height=1).pack(fill="x", pady=14)
-    tk.Label(frame, text="Revolut", bg=BG, fg=TEXT, font=("Segoe UI", 12, "bold"), anchor="w").pack(fill="x")
-    note = tk.Label(frame, text="", bg=BG, fg=ACCENT, font=("Segoe UI", 9), anchor="w")
+    mono = tkfont.Font(root=window, family="Consolas", size=11)
+    column = mono.measure(BTC_SHORT)  # the window is as wide as the short BTC address
+
+    def line(text: str, font, color: str = TEXT, top: int = 0) -> tk.Label:
+        label = tk.Label(
+            frame, text=text, bg=BG, fg=color, font=font, wraplength=column + 2, justify="left", anchor="w", padx=0, bd=0
+        )
+        label.pack(fill="x", pady=(px(top), 0))
+        return label
+
+    def link(value: str) -> None:
+        label = line(two_lines(value), mono, ACCENT, 6)
+        label.configure(cursor="hand2")
+        label.bind("<Button-1>", lambda _event: copy(value))
 
     def copy(value: str) -> None:
         root.clipboard_clear()
-        root.clipboard_append(value)
-        note.configure(text="Copied")
+        root.clipboard_append(value)  # the whole address, without the line break
+        note.configure(text="Копирано" if bulgarian else "Copied")
 
-    def link(value: str) -> None:
-        label = tk.Label(
-            frame, text=value, bg=BG, fg=ACCENT, font=("Segoe UI", 10), cursor="hand2", anchor="w", justify="left"
-        )
-        label.pack(fill="x", pady=(6, 0))
-        label.bind("<Button-1>", lambda _event: copy(value))
-
-    link(REVOLUT)
-    tk.Label(frame, text="BTC address", bg=BG, fg=TEXT, font=("Segoe UI", 12, "bold"), anchor="w").pack(
-        fill="x", pady=(16, 0)
+    line(title, ("Segoe UI", 16, "bold"))
+    line("Дарете на Dr. Baysinger." if bulgarian else "Donate to Dr. Baysinger.", ("Segoe UI", 11, "bold"), top=12)
+    line(
+        "Той обещава да ги изхарчи за курви и бело." if bulgarian else "He promises to spend it on hookers and beer.",
+        ("Segoe UI", 11),
     )
-    for address in BTC:
-        link(address)
-    note.pack(fill="x", pady=(14, 0))
+    line("Revolut", ("Segoe UI", 11, "bold"), top=14)
+    link(REVOLUT)
+    line("BTC адрес" if bulgarian else "BTC address", ("Segoe UI", 11, "bold"), top=14)
+    link(BTC_SHORT)
+    link(BTC_LONG)
+    note = line("", ("Segoe UI", 9), ACCENT, 10)
+    tk.Button(
+        frame, text="OK", command=window.destroy, bg=BG, fg=ACCENT, activebackground=BG, activeforeground=ACCENT,
+        relief="flat", font=("Segoe UI", 11, "bold"), cursor="hand2",
+    ).pack(anchor="e")
+
     window.update_idletasks()
-    width, height = px(700), window.winfo_reqheight()
-    parent_x = root.winfo_rootx() + max(0, (root.winfo_width() - width) // 2)
-    parent_y = root.winfo_rooty() + max(0, (root.winfo_height() - height) // 2)
-    window.geometry(f"{width}x{height}+{parent_x}+{parent_y}")
+    x = root.winfo_rootx() + max(0, (root.winfo_width() - window.winfo_reqwidth()) // 2)
+    y = root.winfo_rooty() + max(0, (root.winfo_height() - window.winfo_reqheight()) // 2)
+    window.geometry(f"+{x}+{y}")
+    dark_caption(window)
+    window.deiconify()
+    window.bind("<Escape>", lambda _event: window.destroy())
     window.grab_set()
     window.focus_set()
+    return window
 
 
 def dark_caption(window: tk.Misc) -> None:
@@ -345,6 +365,24 @@ def carrier_kind(path: Path) -> str:
     raise StegoError("Избери WAV или PNG файл")
 
 
+def carrier_info(path: Path) -> tuple[str, str]:
+    """Описание на носителя (български, английски) с това колко побира, както на телефона."""
+    if carrier_kind(path) == "png":
+        samples, shape = load_rgb(str(path))
+        bg = en = f"PNG · {shape[1]}×{shape[0]}"
+    else:
+        wav = read_wav(str(path))
+        samples = wav.samples
+        seconds = samples.size // wav.channels // wav.rate if wav.rate else 0
+        channels = {1: ("моно", "mono"), 2: ("стерео", "stereo")}.get(
+            wav.channels, (f"{wav.channels} канала", f"{wav.channels} channels")
+        )
+        clock = f"{seconds // 60}:{seconds % 60:02d}"
+        bg, en = (f"WAV · {wav.rate} Hz · {name} · {clock}" for name in channels)
+    room = format_size(max_payload_bytes(int(samples.size)))
+    return f"{bg}\nПобира до {room} за скриване", f"{en}\nCan hide up to {room}"
+
+
 def hide_file(cover: Path, out: Path, data: bytes, password: str) -> None:
     if carrier_kind(cover) == "png":
         embed_png(str(cover), str(out), data, password)
@@ -396,6 +434,7 @@ class MediaWindow:
         self.busy = False
         self.english = False
         self.cover: Path | None = None
+        self.cover_text = ("Още няма избран носител", "No carrier chosen yet")
         self.payload_path: Path | None = None
         self.stego: Path | None = None
         self.hide_idle = True
@@ -427,7 +466,7 @@ class MediaWindow:
             cursor="hand2",
         )
         credit.pack(side="right")
-        credit.bind("<Button-1>", lambda _event: show_about(self.root))
+        credit.bind("<Button-1>", lambda _event: show_about(self.root, not self.english))
         self.flag = tk.Canvas(
             mark, width=px(28), height=px(18), highlightthickness=0, bd=0, cursor="hand2", bg=BG,
         )
@@ -768,8 +807,7 @@ class MediaWindow:
         self.paint_voice()
         self.hide_carrier_label.configure(text=self.tx("1. Носител", "1. Carrier"))
         self.cover_button.configure(text=self.tx("Избери WAV или PNG", "Choose WAV or PNG"))
-        if self.cover is None:
-            self.cover_label.configure(text=self.tx("Още няма избран носител", "No carrier chosen yet"))
+        self.cover_label.configure(text=self.tx(*self.cover_text))
         self.hide_what_label.configure(text=self.tx("2. Какво да се скрие", "2. What to hide"))
         self.payload_button.configure(text=self.tx("Избери файл", "Choose a file"))
         self.clear_button.configure(text=self.tx("Махни файла", "Remove the file"))
@@ -798,8 +836,19 @@ class MediaWindow:
         selected = filedialog.askopenfilename(title=self.tx("Избери носител", "Choose a carrier"), filetypes=self.file_types())
         if not selected:
             return
-        self.cover = Path(selected)
-        self.cover_label.configure(text=str(self.cover))
+        path = Path(selected)
+        self.cover = None
+        try:
+            info = carrier_info(path)
+        except StegoError as exc:
+            info = (str(exc), shown(True, str(exc)))
+        except Exception as exc:  # повреден файл: библиотеките хвърлят различни грешки
+            reason = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            info = (f"Файлът не може да се прочете: {reason}", f"The file cannot be read: {reason}")
+        else:
+            self.cover = path
+        self.cover_text = (f"{path}\n{info[0]}", f"{path}\n{info[1]}")
+        self.cover_label.configure(text=self.tx(*self.cover_text), foreground=TEXT if self.cover else CLAY)
 
     def choose_payload(self) -> None:
         if self.busy:

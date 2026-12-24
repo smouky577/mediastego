@@ -22,6 +22,7 @@ keystore.properties
 
 # Claude Code notes (local only)
 CLAUDE.md
+handoff*.md
 
 # Windows exe build
 /build/

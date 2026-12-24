@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,17 +19,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -40,7 +45,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,16 +53,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -71,9 +83,13 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
     val hide by vm.hide.collectAsStateWithLifecycle()
     val extract by vm.extract.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
-    var about by remember { mutableStateOf(false) }
-    var english by remember { mutableStateOf(false) }
+    var about by rememberSaveable { mutableStateOf(false) }
+    var english by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val scroll = rememberScrollState()
+
+    ClearFocusWithKeyboard()
+    BackKey(english, onHideTab = tab == 0) { tab = 0 }
 
     val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.onCoverPicked(uri)
@@ -102,6 +118,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding) // клавиатурата вече включва долната лента
                 .imePadding(),
         ) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
@@ -147,7 +164,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
             Column(
                 Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -156,6 +173,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
                         english = english,
                         ui = hide,
                         vm = vm,
+                        scroll = scroll,
                         onPickCover = { pickCover.launch(carrierTypes) },
                         onPickFile = { pickPayload.launch(arrayOf("*/*")) },
                         onRecord = {
@@ -182,6 +200,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
                         english = english,
                         ui = extract,
                         vm = vm,
+                        scroll = scroll,
                         onPick = { pickStego.launch(carrierTypes) },
                         onSave = { name -> createExtract.launch(name) },
                         onShare = { uri ->
@@ -195,7 +214,7 @@ fun AudioStegoApp(vm: StegoViewModel = viewModel()) {
             }
         }
     }
-    if (about) AboutDialog { about = false }
+    if (about) AboutDialog(bulgarian = !english) { about = false }
 }
 
 private val carrierTypes = arrayOf(
@@ -205,6 +224,59 @@ private val carrierTypes = arrayOf(
     "image/png",
     "application/octet-stream",
 )
+
+@Composable
+private fun keyboardHeight(): Int = WindowInsets.ime.getBottom(LocalDensity.current)
+
+/** Докато клавиатурата е отворена, полето, в което се пише, стои най-горе и се вижда. */
+@Composable
+private fun keepAboveKeyboard(scroll: ScrollState): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    var top by remember { mutableIntStateOf(0) }
+    val keyboard = keyboardHeight()
+    LaunchedEffect(focused, keyboard) {
+        if (focused && keyboard > 0) {
+            delay(120) // чак когато клавиатурата спре да се движи
+            scroll.animateScrollTo(top)
+        }
+    }
+    return Modifier
+        .onFocusChanged { focused = it.isFocused }
+        .onGloballyPositioned { top = it.positionInParent().y.toInt() }
+}
+
+/** Затворена клавиатура = край на писането. Иначе тя изскача пак при връщане в приложението. */
+@Composable
+private fun ClearFocusWithKeyboard() {
+    val focus = LocalFocusManager.current
+    val open = keyboardHeight() > 0
+    var wasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(open) {
+        if (wasOpen && !open) focus.clearFocus()
+        wasOpen = open
+    }
+}
+
+/** „Назад“ връща на „Скрий“, а оттам излиза чак при второ натискане. */
+@Composable
+private fun BackKey(english: Boolean, onHideTab: Boolean, showHideTab: () -> Unit) {
+    val context = LocalContext.current
+    var leaving by remember { mutableStateOf(false) }
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            delay(2000)
+            leaving = false
+        }
+    }
+    BackHandler(enabled = !onHideTab || !leaving) {
+        if (!onHideTab) {
+            showHideTab()
+        } else {
+            leaving = true
+            Toast.makeText(context, if (english) "Press back again to exit" else "Натисни пак „назад“ за изход", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
 
 @Composable
 private fun WarningBanner(english: Boolean) {
@@ -218,7 +290,7 @@ private fun WarningBanner(english: Boolean) {
             .padding(12.dp),
     ) {
         Text(
-            if (english) "Send the result as a file, not as a voice note or a photo." else "Пращай резултата като файл, не като гласово или снимка.",
+            if (english) "Send the result as a file,\nnot as a voice note or a photo." else "Пращай резултата като файл,\nне като гласово или снимка.",
             color = Amber,
             fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp,
@@ -231,15 +303,22 @@ private fun HidePane(
     english: Boolean,
     ui: HideUi,
     vm: StegoViewModel,
+    scroll: ScrollState,
     onPickCover: () -> Unit,
     onPickFile: () -> Unit,
     onRecord: () -> Unit,
     onSave: () -> Unit,
     onShare: (Uri) -> Unit,
 ) {
-    SectionLabel(if (english) "Carrier" else "Носител")
+    // данните са на реда на заглавието, за да се събира екранът без скрол
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        SectionLabel(if (english) "Carrier" else "Носител")
+        ui.coverInfo?.let {
+            // при тясно място се реже началото, а не „до X MB“ накрая
+            Text(tr(english, it), color = PaperDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+        }
+    }
     GhostButton(if (ui.coverName == null) if (english) "Choose WAV or PNG" else "Избери WAV или PNG" else ui.coverName, enabled = !ui.busy, onClick = onPickCover)
-    ui.coverInfo?.let { Note(tr(english, it)) }
 
     SectionLabel(if (english) "What to hide" else "Какво да се скрие")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,7 +327,7 @@ private fun HidePane(
         ModeChip(if (english) "Voice" else "Глас", ui.mode == PayloadMode.VOICE) { vm.setMode(PayloadMode.VOICE) }
     }
     when (ui.mode) {
-        PayloadMode.TEXT -> SecretField(ui.text, !ui.busy, english) { vm.setText(it) }
+        PayloadMode.TEXT -> SecretField(ui.text, !ui.busy, english, scroll) { vm.setText(it) }
         PayloadMode.FILE -> {
             GhostButton(ui.fileName ?: if (english) "Choose a file" else "Избери файл", enabled = !ui.busy, onClick = onPickFile)
         }
@@ -256,7 +335,7 @@ private fun HidePane(
     }
 
     SectionLabel(if (english) "Password" else "Парола")
-    PasswordField(ui.password, ui.showPassword, !ui.busy, english, { vm.setHidePassword(it) }, { vm.toggleHidePassword() })
+    PasswordField(ui.password, ui.showPassword, !ui.busy, english, scroll, { vm.setHidePassword(it) }, { vm.toggleHidePassword() })
     if (ui.busy) {
         Text(tr(english, ui.progress), color = PaperDim, fontSize = 13.sp)
         LinearProgressIndicator(
@@ -318,6 +397,7 @@ private fun ExtractPane(
     english: Boolean,
     ui: ExtractUi,
     vm: StegoViewModel,
+    scroll: ScrollState,
     onPick: () -> Unit,
     onSave: (String) -> Unit,
     onShare: (Uri) -> Unit,
@@ -327,7 +407,7 @@ private fun ExtractPane(
     SectionLabel(if (english) "Carrier with hidden content" else "Носител със скрито съдържание")
     GhostButton(ui.stegoName ?: if (english) "Choose WAV or PNG" else "Избери WAV или PNG", enabled = !ui.busy, onClick = onPick)
     SectionLabel(if (english) "Password" else "Парола")
-    PasswordField(ui.password, ui.showPassword, !ui.busy, english, { vm.setExtractPassword(it) }, { vm.toggleExtractPassword() })
+    PasswordField(ui.password, ui.showPassword, !ui.busy, english, scroll, { vm.setExtractPassword(it) }, { vm.toggleExtractPassword() })
     if (ui.busy) {
         Text(tr(english, ui.progress), color = PaperDim, fontSize = 13.sp)
         LinearProgressIndicator(
@@ -408,12 +488,18 @@ private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SecretField(value: String, enabled: Boolean, english: Boolean, onChange: (String) -> Unit) {
+private fun SecretField(value: String, enabled: Boolean, english: Boolean, scroll: ScrollState, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
     TextField(
         value = value,
-        onValueChange = onChange,
+        // Enter затваря клавиатурата, вместо да отваря нов ред. Поставен текст с редове си ги пази.
+        onValueChange = { next ->
+            val enter = next.length == value.length + 1 && next.count { it == '\n' } == value.count { it == '\n' } + 1
+            if (enter) focus.clearFocus() else onChange(next)
+        },
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(116.dp),
+        modifier = Modifier.fillMaxWidth().height(116.dp).then(keepAboveKeyboard(scroll)),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         placeholder = { Text(if (english) "The secret text" else "Тайният текст", color = PaperDim) },
         colors = fieldColors(),
     )
@@ -425,6 +511,7 @@ private fun PasswordField(
     visible: Boolean,
     enabled: Boolean,
     english: Boolean,
+    scroll: ScrollState,
     onChange: (String) -> Unit,
     onToggle: () -> Unit,
 ) {
@@ -432,8 +519,9 @@ private fun PasswordField(
         value = value,
         onValueChange = onChange,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(keepAboveKeyboard(scroll)),
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         placeholder = { Text(if (english) "Password" else "Парола", color = PaperDim) },
         trailingIcon = {
@@ -512,58 +600,6 @@ private fun shareAsFile(context: Context, uri: Uri, mime: String, title: String)
     context.startActivity(chooser)
 }
 
-private const val ABOUT_EN = "Donate to Dr. Baysinger. He promises to spend it on hookers and beer."
-private const val ABOUT_BG = "Дарете на Dr. Baysinger. Той обещава да ги изхарчи за курви и бело."
-private const val REVOLUT = "revolut.me/georgi09qc"
-private val BTC = listOf(
-    "bc1qr84akpfry7sjs6759wwq722fyert9apcarpst6",
-    "bc1p6hp5q20u9t9upsjt7425wgqdrs0cr8wnnlf9atu24z92pzsnq85q62uc8e",
-)
-
-@Composable
-private fun AboutDialog(onClose: () -> Unit) {
-    val context = LocalContext.current
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = InkRaised,
-        titleContentColor = Paper,
-        textContentColor = Paper,
-        confirmButton = {
-            TextButton(onClick = onClose) { Text("OK", color = Amber) }
-        },
-        title = { Text("About", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(ABOUT_EN)
-                Text(ABOUT_BG, modifier = Modifier.padding(top = 12.dp))
-                Text("Revolut", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 20.dp))
-                CopyLine(REVOLUT, context)
-                Text("BTC address", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-                BTC.forEach { CopyLine(it, context) }
-            }
-        },
-    )
-}
-
-@Composable
-private fun CopyLine(value: String, context: Context) {
-    Text(
-        value,
-        color = Amber,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("address", value))
-                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-            }
-            .padding(vertical = 6.dp),
-    )
-}
 
 private fun copyText(context: Context, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
